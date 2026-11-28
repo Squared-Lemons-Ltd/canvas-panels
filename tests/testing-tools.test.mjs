@@ -155,7 +155,12 @@ test("the transition and presentation read models default to a settled Canvas", 
     visible: true,
     closable: true,
     title: "Class A",
+    windowState: "normal",
   });
+  assert.equal(
+    buildPresentation({ windowState: "minimized" }).windowState,
+    "minimized",
+  );
 });
 
 test("the guard outcomes are the three the Panel Engine acts on", () => {
@@ -293,6 +298,17 @@ test("a built Navigation Document is the canonical form the engine decodes", () 
   assert.equal(
     document,
     '{"panels":[{"descriptor":{"classId":"class-a","name":"Class A"},"kind":"class","version":2}],"version":1}',
+  );
+});
+
+test("a built document with a Window State layout is version 2, and the engine decodes it", () => {
+  const document = buildNavigationDocument(
+    [{ kind: "class", version: 2, descriptor: { classId: "class-a" } }],
+    { windows: { maximized: 1 } },
+  );
+  assert.equal(
+    document,
+    '{"panels":[{"descriptor":{"classId":"class-a"},"kind":"class","version":2}],"version":2,"windows":{"maximized":1}}',
   );
 });
 

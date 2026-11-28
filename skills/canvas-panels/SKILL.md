@@ -90,6 +90,8 @@ Renderers receive only their deeply readonly descriptor and Panel Ref. Fetch ins
 
 **Focus does not select a Panel.** Clicking or tabbing into a retained Panel focuses it and nothing more: it does not become the Active Panel, so it keeps its retained width and every hook that defaults to the Active Panel resolves elsewhere. For master–detail behaviour pass `activateOnFocus` to `Module.Workspace` — it defaults to off — or call `activate` yourself.
 
+**Every Panel header has Minimize, Maximize, and Restore**, like a desktop window, on the desktop presentation while more than one Panel is showing. Maximize fills the Canvas with one Panel and turns the rest into strips; Restore on any Panel then brings the default layout back. The layout is written to the URL, but any change to which Panels are open resets it. Pass `windowControls={false}` to `Module.Workspace` to turn the controls off, and use `useNavigation().setWindowState(state, target?)` to set it from code. Do not build your own maximize toggle on top of `width` — it would fight this one.
+
 **Guards are the package's, not yours.** Report `dirty` through the Panel Editor lifecycle and let the package run the Save / Discard / Stay dialog. Do not write your own `beforeunload` or confirm dialog.
 
 ## Unsaved changes

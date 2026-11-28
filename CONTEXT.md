@@ -140,6 +140,12 @@ A sentence the Canvas puts into its single polite live region to describe a stru
 
 The control on a Panel's trailing edge that resizes it, by pointer or by keyboard. One sizing engine serves both, so the two cannot disagree about clamping or about what counts as a change, and a resize is announced only once it settles.
 
+## Window State
+
+How one Panel is presented in a desktop Canvas: `normal`, at its own width; `minimized`, reduced to a strip that keeps its heading and controls while its body is hidden but still mounted; or `maximized`, filling the width the strips leave. Maximizing one Panel minimizes every other, and restoring any Panel while one is maximized returns every Panel to `normal`, so a maximize is always one step from the layout it came from.
+
+Window State is presentation that persists. It is carried in the Navigation Document by stack position, yet it never changes the Panel Stack, the Active Panel, or the Stack Version, and a change reports the `replace` Navigation Intent. It describes the Panels that are open, so any change to which Panels those are returns every Panel to `normal`. It applies only to the desktop Declared Breakpoint while more than one Panel is visible; elsewhere the engine keeps it and the presentation ignores it. It is distinct from collapsing, which closes the Panels to the right of one.
+
 ## Stack Restoration
 
 Moving a Panel Stack to a named set of Panels in one operation, resolving every affected Transition Guard as a single Guarded Transition and committing atomically. Panels the target stack shares with the current one keep their identity and are never guarded, so restoration disturbs only what actually changes. It is how a Navigation Adapter applies a traversal the browser has already made, and is distinct from Branch Replacement, which is driven by opening from an Origin.

@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react";
 import type {
   NavigationIntent,
   NavigationRecoveryIntent,
+  NavigationWindowLayout,
   PanelEngine,
   PanelInstanceId,
   PanelReference,
@@ -179,6 +180,33 @@ function openReferences<Reference extends PanelReference>(
 }
 
 /**
+ * Gives the seeded stack the Window States its document recorded. Positions
+ * past the Panels that could be opened have nothing to apply to and are left.
+ */
+function applyWindowLayout<Reference extends PanelReference>(
+  engine: PanelEngine<Reference>,
+  windows: NavigationWindowLayout,
+): void {
+  const panels = engine.getSnapshot().panels;
+  const maximized =
+    windows.maximizedIndex === null
+      ? undefined
+      : panels[windows.maximizedIndex];
+  if (maximized) {
+    engine.setWindowState({
+      target: maximized.instanceRef,
+      state: "maximized",
+    });
+    return;
+  }
+  for (const index of windows.minimizedIndices) {
+    const panel = panels[index];
+    if (panel)
+      engine.setWindowState({ target: panel.instanceRef, state: "minimized" });
+  }
+}
+
+/**
  * Reconstructs the Canvas Workspace from server-decoded navigation state
  * synchronously, so the first client render already shows the full contextual
  * stack instead of flashing the Root Panel.
@@ -223,6 +251,7 @@ export function seedCanvasNavigation<Reference extends PanelReference>(
   }
 
   const panelCount = openReferences(engine, decoded.references);
+  applyWindowLayout(engine, decoded.windows);
   return Object.freeze({ status: "seeded", panelCount } as const);
 }
 
@@ -501,13 +530,26 @@ export function useCanvasNavigationSync<Reference extends PanelReference>(
           : engine.decodeNavigationDocument(targetDocument);
       const references =
         decoded && decoded.status === "decoded" ? decoded.references : [];
+      // The entry's layout travels with its stack. An entry with no document,
+      // or one that records no Window State, is the default layout.
+      const windows =
+        decoded && decoded.status === "decoded"
+          ? decoded.windows
+          : Object.freeze({
+              maximizedIndex: null,
+              minimizedIndices: Object.freeze([]),
+            });
 
       traversing = true;
       let outcome: ReturnType<typeof engine.restoreStack>;
       try {
         // The browser has already moved, so the restoration itself must not
         // record any further history.
-        outcome = engine.restoreStack({ references, navigationIntent: "none" });
+        outcome = engine.restoreStack({
+          references,
+          navigationIntent: "none",
+          windows,
+        });
       } finally {
         traversing = false;
       }

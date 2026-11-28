@@ -168,7 +168,7 @@ export const ClassesCanvas = createCanvasModule({
 
 Render `ClassesCanvas.Provider` above `ClassesCanvas.Workspace`; each Provider owns an isolated engine. Renderers receive only their deeply readonly descriptor and Panel Ref.
 
-- `useNavigation()` gives definition-bound `open`, `update`, `activate`, `collapse`, and `close` with full inference. Calls inside a renderer default their Origin and target to their own Panel; calls outside default to the Active Panel.
+- `useNavigation()` gives definition-bound `open`, `update`, `activate`, `collapse`, `close`, and `setWindowState` with full inference. Calls inside a renderer default their Origin and target to their own Panel; calls outside default to the Active Panel.
 - `usePanel`, `useStack`, `useTransitionStatus`, and `usePresentation` each subscribe only to their selected read model, through `useSyncExternalStore`.
 - `Canvas.Action`, `useHeader`, and `useLifecycle` register semantic actions, visual titles, dirty labels, and focus targets against the current Panel instance, and clean up on unmount. An Action is either a button or application content — see "Header Actions".
 - `useContextSignal` and `useContextTarget` exchange an opaque application-typed value once the module is created with `context: defineCanvasContext<Signal>()`. A published signal is **held and compared one level deep** — the same value, or two plain objects or arrays with the same own entries, each compared by identity — so an inline literal of primitives is cheap and republishes only when a field actually changes. Nothing recurses, so a cyclic signal is safe; a nested object, `Date`, `Map`, or function is compared by identity, so a signal that rebuilds one every render republishes every render, and that is the case `useMemo` at the call site is still for.
@@ -194,6 +194,24 @@ The Root Panel is permanent and never closable. A Child definition can set `clos
 Updates use each definition's typed update union and a pure reducer, validate both the payload and the complete result, and reject semantic Panel Key changes. They never shallow-merge arbitrary patches.
 
 Renderer exceptions are isolated inside their Panel body: package chrome stays available, the host receives only `{ kind, panel }`, and Retry remounts that renderer without replacing its Panel instance.
+
+### Window State
+
+Every Panel header offers **Minimize** and **Maximize**, and **Restore** in place of whichever of the two the Panel is currently in — the controls a desktop window has. A Panel's Window State is `normal`, `minimized`, or `maximized`:
+
+- **Minimize** reduces a Panel to a strip `--canvas-panel-minimized-width` wide, its header turned on its side. The body is hidden and `inert` but stays mounted, so its renderer, state, scroll position, and lifecycle registrations survive. Pressing anywhere on the strip outside its controls restores it; the strip's Restore control is the keyboard's route to the same thing.
+- **Maximize** gives a Panel every pixel the others leave, and minimizes every other Panel.
+- **Restore** returns a Panel to its normal width. Restoring the maximized Panel, or any Panel while one is maximized, returns **every** Panel to `normal`: a maximize is always one press from the layout it came from. Minimizing the maximized Panel puts it away and gives the others their width back.
+
+Window State is presentation that persists. It never changes the Panel Stack, the Active Panel, or the Stack Version, and **any change to which Panels are open — opening, closing, collapsing, a Branch Replacement, a Stack Restoration — returns every Panel to `normal`**. Activation keeps the layout. A width a Panel Separator drag set is kept while the Panel is minimized or maximized, and applies again when it returns to `normal`.
+
+The controls, and the layout they set, apply to the desktop presentation while it shows more than one Panel; the narrow presentations already show one Panel or two, so there every Panel is presented at its normal width and the engine keeps the layout for later. A Workspace that does not want them passes `windowControls={false}`, which hides the controls and presents every Panel normally without clearing a Window State the engine holds.
+
+```tsx
+<ClassesCanvas.Workspace label="Classes" windowControls={false} />
+```
+
+`useNavigation().setWindowState(state, target?)` and `engine.setWindowState({ target, state })` set it from code, reporting `updated` with the Panel's resulting `windowState`, `unchanged`, or a typed rejection — including `transition-in-progress` while a Guarded Transition is deciding which Panels stay open. A change reports the `replace` Navigation Intent, so a Navigation Adapter keeps the address current without adding a history entry. The engine snapshot carries `maximizedPanelId` and `minimizedPanelIds`, and `usePanel`, `useStack`, and `usePresentation` each carry `windowState`.
 
 ### Header Actions
 
@@ -293,6 +311,7 @@ The package targets WCAG 2.2 AA and owns the structural accessibility of the Can
 - A button Action is named by its `label` and by nothing else: the name is an `aria-label`, so a registered `icon` cannot reach it, and the icon's wrapper is `aria-hidden` so the glyph is not read as content of its own either. A registered `description` is announced as the button's accessible description through `aria-describedby`, which is reachable by keyboard and by touch — deliberately not a `title` tooltip, which is neither.
 - A content Action's wrapper is a plain `div` with no ARIA role, no label, and no `tabIndex`. It adds nothing to the header's semantics and claims nothing from the Panel Focus Owner, so interactive content inside it is reachable in ordinary Tab order at the position the row gives it, and a Panel the presentation is hiding takes its header content into `inert` with the rest of the Panel. Naming that content, and keeping its own pointer targets large enough, is the application's job — the package cannot name what it did not render.
 - The Panel Separator resizes a Panel by pointer or by keyboard through one sizing engine, so the two cannot disagree about clamping; a resize is announced only once it settles.
+- Each Window State control is a button named `Minimize <title>`, `Maximize <title>`, or `Restore <title>` by its `aria-label`, from the replaceable `windowControlLabel` template; its glyph is `aria-hidden`. The two controls keep their place in the header whatever the state, so the control that was pressed is still focused afterwards, now offering the opposite action. A change is reported by the control that caused it, through the `windowStateChanged` template, and only when the layout actually moved. A minimized Panel is still a Panel Region — its strip keeps its heading and its controls — and focus inside its body when it is minimized is moved to that heading rather than dropped. Both templates are optional members of `CanvasAnnouncementTemplates`, so a complete set written before they existed still type-checks and falls back to English.
 - Motion honours `prefers-reduced-motion`.
 
 **Manual verification status.** Automated checks cover roles, names, focus order, live-region wiring, and axe-clean rendering in Chromium. A full WCAG 2.2 AA sign-off additionally requires a manual VoiceOver and Safari pass, which has not yet been performed for this release.
@@ -313,10 +332,10 @@ Each Child Panel definition declares a persistence mode. The default, `transient
 
 Application-owned codecs must encode only the minimal identifier and view state needed to reconstruct context — not editor buffers, fetched records, credentials, or arbitrary application state.
 
-- `engine.encodeNavigationDocument()` produces canonical JSON with sorted keys and the newest outer and per-kind schema versions. The Root Panel is implicit and is never serialised.
-- `engine.decodeNavigationDocument(encoded)` returns either immutable typed Panel references or a path-scoped safe diagnostic. Decoding never mutates the stack and never touches URLs, history, React, or the DOM.
+- `engine.encodeNavigationDocument()` produces canonical JSON with sorted keys and the newest per-kind schema versions. The Root Panel is implicit and is never serialised. A stack in its default layout is written as document version 1, `{ panels, version }`, exactly as before Window State existed; a stack with any Panel minimized or maximized is written as version 2, which adds `windows` — either `{ "maximized": <position> }` or `{ "minimized": [<positions>] }`, positions counting the Root Panel as 0. Only positions the document reaches are recorded, so a Window State on a Panel past the first transient one is not persisted.
+- `engine.decodeNavigationDocument(encoded)` returns either immutable typed Panel references, with the Window State layout as `windows` (`{ maximizedIndex, minimizedIndices }`, empty for a version 1 document), or a path-scoped safe diagnostic. A malformed layout — a position out of range, a list out of order, empty, or repeated, both keys or neither — fails the whole document closed. Decoding never mutates the stack and never touches URLs, history, React, or the DOM.
 - `engine.restoreNavigationDocument(encoded, { signal })` validates the whole document, then runs availability loaders in stack order. Loaders return only `available`, `unavailable`, or `denied`; fetching stays renderer-owned. An unavailable, denied, throwing, or aborted ancestor stops restoration and never reparents or loads descendants, returning a package-owned Recovery Panel intent.
-- `engine.restoreStack({ references })` moves the stack to a named set of Panels as one Guarded Transition. Panels shared with the current stack keep their identity and are never guarded. Sharing is decided on persisted identity — Kind, semantic Panel Key, and encoded descriptor — so a live Panel input that carries more than its codec persists, as the rule above requires it to, is still the same Panel. A transient Kind has no descriptor, and there the whole input is the identity.
+- `engine.restoreStack({ references, windows? })` moves the stack to a named set of Panels as one Guarded Transition, giving it the `windows` layout as part of the same commit — or on its own, when the stack is already there and only the layout differs. Omit `windows` and the ordinary rule applies: a stack that changes returns to `normal`. The Next adapter passes each history entry's layout, so Back and Forward bring a layout back with its stack. Panels shared with the current stack keep their identity and are never guarded. Sharing is decided on persisted identity — Kind, semantic Panel Key, and encoded descriptor — so a live Panel input that carries more than its codec persists, as the rule above requires it to, is still the same Panel. A transient Kind has no descriptor, and there the whole input is the identity.
 
 Documents are limited to 16 KiB, 32 Panels, and 32 levels of descriptor nesting. Unknown fields, duplicate keys, unsafe property names, transient or unknown Kinds, unsupported future versions, malformed descriptors, and codec failures all fail closed, without including descriptor content or application exception messages in diagnostics.
 
@@ -392,7 +411,8 @@ This is the complete list, and it is part of the Public Contract: a token the pa
 | `--canvas-text` | `CanvasText` | Canvas text |
 | `--canvas-text-muted` | `color-mix(in srgb, CanvasText 65%, transparent)` | secondary text, and what an action's colour derives from |
 | `--canvas-panel-width` | `min(24rem, 84vw)` | an inactive Panel, unless its Panel Kind declared a `width` |
-| `--canvas-panel-active-width` | `min(36rem, 90vw)` | the Active Panel, unless its Panel Kind declared a `width` |
+| `--canvas-panel-active-width` | `min(36rem, 90vw)` | the Active Panel, unless its Panel Kind declared a `width`; also where a maximized Panel starts before it grows into the space the strips leave |
+| `--canvas-panel-minimized-width` | `3rem` | a minimized Panel's strip |
 | `--canvas-panel-min-height` | `24rem` | the Canvas's own floor |
 | `--canvas-panel-gap` | `0` | the gutter between Panels |
 | `--canvas-panel-radius` | `0` | a Panel's corners |
@@ -454,6 +474,8 @@ Structural state is exposed through data attributes rather than class names. The
 | `data-canvas-dirty-label` | within a Panel's header | the label a Panel's lifecycle registered for unsaved work |
 | `data-canvas-panel-separator` | the Panel Separator | the resize control |
 | `data-canvas-panel-close` | the close control | present on a closable Panel's own close button |
+| `data-canvas-window` | each Panel | `minimized` or `maximized`; absent while the Panel is `normal`, and on every Panel outside the desktop presentation or while the Workspace offers no window controls |
+| `data-canvas-window-control` | each Window State control | `minimize`, `maximize`, or `restore` — the action that button performs now |
 | `data-canvas-action` | each Canvas Action — the button, or the wrapper around content | the `id` the application gave that Action |
 | `data-canvas-action-content` | the wrapper around a content Action | present only on the wrapper the package puts around application-supplied header content |
 | `data-canvas-action-icon` | the wrapper around a button Action's icon, inside the button | present only when that Action registered an `icon`; the wrapper is `aria-hidden` |
