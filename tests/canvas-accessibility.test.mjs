@@ -1120,6 +1120,8 @@ test("a content Action adds nothing to the header's semantics or its focus order
   assert.deepEqual(focusable, [
     "Rename class",
     "Cancel encoding job",
+    "Minimize Class A",
+    "Maximize Class A",
     "Close Class A",
   ]);
   for (const button of header.querySelectorAll("button")) {
@@ -1245,7 +1247,13 @@ test("an Action's icon stays out of its name and its description is announced as
   const labels = [...header.querySelectorAll("button")].map((button) =>
     button.getAttribute("aria-label"),
   );
-  assert.deepEqual(labels, ["Publish class", "Rename class", "Close Class A"]);
+  assert.deepEqual(labels, [
+    "Publish class",
+    "Rename class",
+    "Minimize Class A",
+    "Maximize Class A",
+    "Close Class A",
+  ]);
   for (const id of ["publish", "rename"]) {
     assert.equal(
       action(id)

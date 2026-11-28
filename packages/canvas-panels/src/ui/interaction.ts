@@ -1,4 +1,4 @@
-import type { CanvasBreakpoint } from "../core/index.js";
+import type { CanvasBreakpoint, PanelWindowState } from "../core/index.js";
 
 /**
  * The keyboard and announcement grammar the Canvas owns, kept pure so the
@@ -160,7 +160,42 @@ export type CanvasAnnouncementTemplates = Readonly<{
   resized: (values: { title: string; size: number }) => string;
   /** The accessible name of the handle that resizes a Panel. */
   resizeLabel: (values: { title: string }) => string;
+  /**
+   * The accessible name of one Window State control on a Panel's header.
+   * Optional so a complete set of templates written before Window State
+   * existed still satisfies this type; an absent template falls back to the
+   * English default in {@link canvasAnnouncementTemplates}.
+   */
+  windowControlLabel?: (values: {
+    title: string;
+    control: CanvasWindowControl;
+  }) => string;
+  /**
+   * Announced once a Window State control has changed the layout. Optional for
+   * the same reason as `windowControlLabel`.
+   */
+  windowStateChanged?: (values: {
+    title: string;
+    state: PanelWindowState;
+  }) => string;
 }>;
+
+/** The three controls a Panel header offers for its Window State. */
+export type CanvasWindowControl = "minimize" | "maximize" | "restore";
+
+const windowControlVerbs: Readonly<Record<CanvasWindowControl, string>> =
+  Object.freeze({
+    minimize: "Minimize",
+    maximize: "Maximize",
+    restore: "Restore",
+  });
+
+const windowStateWords: Readonly<Record<PanelWindowState, string>> =
+  Object.freeze({
+    normal: "restored",
+    minimized: "minimized",
+    maximized: "maximized",
+  });
 
 const breakpointNames: Readonly<Record<CanvasBreakpoint, string>> =
   Object.freeze({
@@ -186,6 +221,10 @@ export const canvasAnnouncementTemplates: CanvasAnnouncementTemplates =
       `${breakpointNames[breakpoint]} layout. Showing ${visible} of ${total} panels.`,
     resized: ({ title, size }) => `${title} resized to ${size} pixels.`,
     resizeLabel: ({ title }) => `Resize ${title}`,
+    windowControlLabel: ({ title, control }) =>
+      `${windowControlVerbs[control]} ${title}`,
+    windowStateChanged: ({ title, state }) =>
+      `${title} ${windowStateWords[state]}.`,
   });
 
 export type PanelSizingBounds = Readonly<{

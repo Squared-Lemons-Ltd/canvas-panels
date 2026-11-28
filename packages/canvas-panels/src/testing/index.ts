@@ -9,6 +9,7 @@ import type {
   PanelLifecycle,
   PanelLifecycleOperation,
   PanelRestoreOutcome,
+  PanelWindowState,
   WorkspaceId,
 } from "../core/index.js";
 import type {
@@ -87,6 +88,7 @@ export type TestPanelReadModelOptions = Readonly<{
   active?: boolean;
   deepest?: boolean;
   visible?: boolean;
+  windowState?: PanelWindowState;
 }>;
 
 /**
@@ -110,6 +112,7 @@ export function buildPanelReadModel(
       Readonly<{ kind: string }>,
     title: options.title ?? kind,
     visible: options.visible ?? true,
+    windowState: options.windowState ?? "normal",
   }) as CanvasPanelReadModel;
 }
 
@@ -353,20 +356,35 @@ export type TestNavigationPanel = Readonly<{
  * one, so a migration has no other way to be exercised from outside.
  *
  * The Root Panel is implicit and is never serialized.
+ *
+ * `windows` records a Window State layout by stack position, the Root Panel
+ * being position 0, and makes the document version 2 unless `version` says
+ * otherwise — which is how a test writes a malformed one on purpose.
  */
 export function buildNavigationDocument(
   panels: readonly TestNavigationPanel[],
-  options: Readonly<{ version?: number }> = {},
+  options: Readonly<{
+    version?: number;
+    windows?:
+      | Readonly<{ maximized: number }>
+      | Readonly<{ minimized: readonly number[] }>;
+  }> = {},
 ): string {
+  const recorded = panels.map(({ descriptor, kind, version }) => ({
+    descriptor,
+    kind,
+    version,
+  }));
   return JSON.stringify(
-    canonicalize({
-      panels: panels.map(({ descriptor, kind, version }) => ({
-        descriptor,
-        kind,
-        version,
-      })),
-      version: options.version ?? 1,
-    } as JsonValue),
+    canonicalize(
+      (options.windows === undefined
+        ? { panels: recorded, version: options.version ?? 1 }
+        : {
+            panels: recorded,
+            version: options.version ?? 2,
+            windows: options.windows,
+          }) as JsonValue,
+    ),
   );
 }
 
@@ -770,6 +788,7 @@ export function buildPresentation(
     deepest?: boolean;
     title?: string;
     visible?: boolean;
+    windowState?: PanelWindowState;
   }> = {},
 ): CanvasPresentation {
   return Object.freeze({
@@ -778,5 +797,6 @@ export function buildPresentation(
     deepest: options.deepest ?? true,
     title: options.title ?? "Panel",
     visible: options.visible ?? true,
+    windowState: options.windowState ?? "normal",
   });
 }

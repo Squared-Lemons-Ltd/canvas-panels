@@ -4,6 +4,7 @@ import type {
   ComponentType,
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
   ReactNode,
   PointerEvent as ReactPointerEvent,
   RefObject,
@@ -39,6 +40,7 @@ import {
   type PanelLifecycle,
   type PanelReference,
   type PanelWidth,
+  type PanelWindowState,
   type PendingGuardedTransition,
   type RootPanelDefinition,
 } from "../core/index.js";
@@ -46,6 +48,7 @@ import { type CanvasBinding, createCanvasBindings } from "../react/index.js";
 import {
   type CanvasAnnouncementState,
   type CanvasAnnouncementTemplates,
+  type CanvasWindowControl,
   canvasAnnouncementTemplates,
   canvasPanelSizingBounds,
   cyclePanelRegion,
@@ -65,6 +68,7 @@ export type {
   CanvasAnnouncementPanel,
   CanvasAnnouncementState,
   CanvasAnnouncementTemplates,
+  CanvasWindowControl,
   PanelRegionDirection,
   PanelSizing,
   PanelSizingBounds,
@@ -526,6 +530,16 @@ export type CanvasWorkspaceProps = Readonly<{
    * claim is settled there rather than sent to that Panel's `initialFocus`.
    */
   activateOnFocus?: boolean;
+  /**
+   * Whether each Panel header offers Minimize, Maximize, and Restore controls.
+   *
+   * Defaults to `true`. The controls, and the Window State layout they set,
+   * apply only to the desktop presentation while it shows more than one
+   * Panel: the narrow presentations already show one Panel or two. Turning
+   * them off hides the controls and presents every Panel at its normal width;
+   * it does not clear a Window State the engine holds.
+   */
+  windowControls?: boolean;
 }>;
 
 export type CanvasModuleProviderProps<
@@ -556,6 +570,11 @@ export type CanvasPanelReadModel<
   active: boolean;
   deepest: boolean;
   visible: boolean;
+  /**
+   * The Window State the engine holds for this Panel, whatever the current
+   * presentation does with it.
+   */
+  windowState: PanelWindowState;
 }>;
 
 type ReadModelForDefinition<Definition> = CanvasPanelReadModel<
@@ -575,6 +594,11 @@ export type CanvasPresentation = Readonly<{
   visible: boolean;
   closable: boolean;
   title: string;
+  /**
+   * The Window State the engine holds for this Panel, whatever the current
+   * presentation does with it.
+   */
+  windowState: PanelWindowState;
 }>;
 
 export type CanvasNavigation<
@@ -594,6 +618,10 @@ export type CanvasNavigation<
   activate: (target?: PanelInstanceRef) => ReturnType<PanelEngine["activate"]>;
   collapse: (target?: PanelInstanceRef) => ReturnType<PanelEngine["collapse"]>;
   close: (target?: PanelInstanceRef) => ReturnType<PanelEngine["close"]>;
+  setWindowState: (
+    state: PanelWindowState,
+    target?: PanelInstanceRef,
+  ) => ReturnType<PanelEngine["setWindowState"]>;
 }>;
 
 export type BoundCanvasModule<
@@ -830,6 +858,71 @@ function GuardedTransitionDialog({
  * nested object: a signal that rebuilds one every render republishes every
  * render, which is what `useMemo` at the call site is still for.
  */
+function engineWindowState(
+  snapshot: PanelEngineSnapshot,
+  panelId: PanelInstanceId,
+): PanelWindowState {
+  if (snapshot.maximizedPanelId === panelId) return "maximized";
+  return snapshot.minimizedPanelIds.includes(panelId) ? "minimized" : "normal";
+}
+
+const noPanelIds: readonly PanelInstanceId[] = Object.freeze([]);
+
+const defaultWindowControlLabel =
+  canvasAnnouncementTemplates.windowControlLabel as NonNullable<
+    CanvasAnnouncementTemplates["windowControlLabel"]
+  >;
+const defaultWindowStateChanged =
+  canvasAnnouncementTemplates.windowStateChanged as NonNullable<
+    CanvasAnnouncementTemplates["windowStateChanged"]
+  >;
+
+/**
+ * The glyph a Window State control shows. It is decoration: the control is
+ * named by its `aria-label`, so the drawing is hidden from assistive
+ * technology, and it strokes in `currentColor` so forced colours and the
+ * action colour tokens reach it.
+ */
+function windowControlGlyph(control: CanvasWindowControl): ReactNode {
+  const shapes =
+    control === "minimize"
+      ? [createElement("path", { d: "M3.5 8h9", key: "line" })]
+      : control === "maximize"
+        ? [
+            createElement("rect", {
+              height: 9,
+              key: "frame",
+              width: 9,
+              x: 3.5,
+              y: 3.5,
+            }),
+          ]
+        : [
+            createElement("path", { d: "M6 4.5V3h7v7h-1.5", key: "back" }),
+            createElement("rect", {
+              height: 7,
+              key: "front",
+              width: 7,
+              x: 3,
+              y: 6,
+            }),
+          ];
+  return createElement(
+    "svg",
+    {
+      "aria-hidden": true,
+      fill: "none",
+      focusable: "false",
+      height: "1em",
+      stroke: "currentColor",
+      strokeWidth: 1.5,
+      viewBox: "0 0 16 16",
+      width: "1em",
+    },
+    ...shapes,
+  );
+}
+
 function sameContextSignal(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (
@@ -1212,6 +1305,11 @@ export function createCanvasModule<
           target: target ?? currentTarget(scoped, engine.getSnapshot()),
         });
       },
+      setWindowState: (state: PanelWindowState, target?: PanelInstanceRef) =>
+        engine.setWindowState({
+          target: target ?? currentTarget(scoped, engine.getSnapshot()),
+          state,
+        }),
     });
   }
 
@@ -1228,6 +1326,7 @@ export function createCanvasModule<
       active: panel.instanceId === snapshot.activePanelId,
       deepest: panel.instanceId === snapshot.deepestPanelId,
       visible: snapshot.visiblePanelIds.includes(panel.instanceId),
+      windowState: engineWindowState(snapshot, panel.instanceId),
     });
   }
 
@@ -1273,7 +1372,8 @@ export function createCanvasModule<
           left.closable === right.closable &&
           left.active === right.active &&
           left.deepest === right.deepest &&
-          left.visible === right.visible),
+          left.visible === right.visible &&
+          left.windowState === right.windowState),
     );
     if (!selected && definition) return null;
     if (!selected) throw new Error("Canvas usePanel target is not current");
@@ -1297,7 +1397,8 @@ export function createCanvasModule<
             panel.closable === right[index]?.closable &&
             panel.active === right[index]?.active &&
             panel.deepest === right[index]?.deepest &&
-            panel.visible === right[index]?.visible,
+            panel.visible === right[index]?.visible &&
+            panel.windowState === right[index]?.windowState,
         ),
     );
   }
@@ -1336,6 +1437,7 @@ export function createCanvasModule<
           visible: snapshot.visiblePanelIds.includes(panel.instanceId),
           closable: panel.closable,
           title: panel.title,
+          windowState: engineWindowState(snapshot, panel.instanceId),
         });
       },
       (left, right) =>
@@ -1343,7 +1445,8 @@ export function createCanvasModule<
         left.deepest === right.deepest &&
         left.visible === right.visible &&
         left.closable === right.closable &&
-        left.title === right.title,
+        left.title === right.title &&
+        left.windowState === right.windowState,
     );
   }
 
@@ -1645,10 +1748,12 @@ export function createCanvasModule<
     announcements,
     sizing,
     activateOnFocus = false,
+    windowControls = true,
   }: CanvasWorkspaceProps) {
     const { snapshot, activate, close, registerLifecycle, resolveTransition } =
       bindings.useCanvas();
-    useBreakpointPresentation(bindings.useEngine());
+    const engine = bindings.useEngine();
+    useBreakpointPresentation(engine);
     const workspaceId = useId();
     const parentWorkspace = useContext(WorkspaceHierarchyContext);
     const signalStore = useContext(SignalStoreContext);
@@ -2024,6 +2129,24 @@ export function createCanvasModule<
     );
     const visiblePanelIds = snapshot.visiblePanelIds;
 
+    // Window State is a desktop arrangement of a row of Panels. The narrow
+    // presentations already show one Panel or two, and a Canvas showing a
+    // single Panel has nothing to divide, so outside that the controls are not
+    // offered and every Panel is presented at its normal width — the engine
+    // keeps the layout for when the row comes back.
+    const windowing =
+      windowControls &&
+      snapshot.breakpoint === "desktop" &&
+      visiblePanelIds.length > 1;
+    const presentedWindowState = (
+      panelId: PanelInstanceId,
+    ): PanelWindowState =>
+      windowing ? engineWindowState(snapshot, panelId) : "normal";
+    const minimizedBodyIds = windowing
+      ? snapshot.minimizedPanelIds
+      : noPanelIds;
+    const previouslyMinimizedBodyIds = useRef<readonly PanelInstanceId[]>([]);
+
     // Where focus belongs once the presentation changes: the Active Panel when
     // it is still shown, otherwise the deepest Panel the presentation kept.
     const focusRefugeHeadingId = (() => {
@@ -2061,6 +2184,40 @@ export function createCanvasModule<
       const refuge = heading ?? application.current;
       if (refuge) placeFocus(refuge);
     }, [visiblePanelIds, focusRefugeHeadingId, ownPanelIdOf, placeFocus]);
+
+    // A minimized Panel stays a visible region — its strip keeps the heading
+    // and the controls — but its body is hidden. Focus that was inside the body
+    // when that happened is taken to the same Panel's heading, which is still
+    // there, rather than dropped on the document.
+    useEffect(() => {
+      const panelId = focusedPanelId.current;
+      if (!panelId || !minimizedBodyIds.includes(panelId)) return;
+      const focused = document.activeElement;
+      const stranded =
+        focused === null ||
+        focused === document.body ||
+        (ownPanelIdOf(focused) === panelId &&
+          focused.closest("[data-canvas-panel-body]") !== null);
+      if (!stranded) return;
+      const headingId = panelPartIdFor(panelId, "heading");
+      const heading = headingId ? document.getElementById(headingId) : null;
+      if (heading) placeFocus(heading);
+    }, [minimizedBodyIds, ownPanelIdOf, panelPartIdFor, placeFocus]);
+
+    // A minimized body is hidden with `display: none` too, so a body coming
+    // back from a strip gets its offset back exactly as a revealed Panel does.
+    useLayoutEffect(() => {
+      const restored = previouslyMinimizedBodyIds.current.filter(
+        (panelId) => !minimizedBodyIds.includes(panelId),
+      );
+      previouslyMinimizedBodyIds.current = minimizedBodyIds;
+      for (const panelId of restored) {
+        const offset = panelScrollOffsets.current.get(panelId);
+        if (offset === undefined) continue;
+        const body = ownPanelElement(panelId, "body");
+        if (body && body.scrollTop !== offset) body.scrollTop = offset;
+      }
+    }, [minimizedBodyIds, ownPanelElement]);
 
     // Retained Panels are hidden with `display: none`, which resets their
     // scroll offset, so each body's offset is recorded as it scrolls and
@@ -2242,6 +2399,63 @@ export function createCanvasModule<
       [bounds, ownPanelElement, panelWidths],
     );
 
+    // A Window State control reports what it did itself, like a resize: the
+    // layout is not a structural change, so the live region hears it only
+    // from the control that caused it, and only when something moved.
+    const changeWindowState = (panel: OpenPanel, state: PanelWindowState) => {
+      const outcome = engine.setWindowState({
+        target: panel.instanceRef,
+        state,
+      });
+      if (outcome.status !== "updated") return;
+      setAnnouncement(
+        (announcementTemplates.windowStateChanged ?? defaultWindowStateChanged)(
+          { title: panel.title, state: outcome.windowState },
+        ),
+      );
+    };
+    const windowControlLabel =
+      announcementTemplates.windowControlLabel ?? defaultWindowControlLabel;
+    // Two fixed slots rather than one button per control, so the button that
+    // was pressed is still the focused element afterwards: Maximize becomes
+    // Restore in place instead of unmounting under the keyboard.
+    const windowControlButtons = (
+      panel: OpenPanel,
+      windowState: PanelWindowState,
+    ) =>
+      (
+        [
+          [
+            "window-leading",
+            windowState === "minimized" ? "restore" : "minimize",
+          ],
+          [
+            "window-trailing",
+            windowState === "maximized" ? "restore" : "maximize",
+          ],
+        ] as const
+      ).map(([slot, control]) =>
+        createElement(
+          "button",
+          {
+            "aria-label": windowControlLabel({ title: panel.title, control }),
+            "data-canvas-window-control": control,
+            key: slot,
+            onClick: () =>
+              changeWindowState(
+                panel,
+                control === "minimize"
+                  ? "minimized"
+                  : control === "maximize"
+                    ? "maximized"
+                    : "normal",
+              ),
+            type: "button",
+          },
+          windowControlGlyph(control),
+        ),
+      );
+
     // One region, and it only ever carries a message the move actually earned:
     // comparing against the last announced state is what stops a re-render, or
     // a change that was not structural, from repeating itself.
@@ -2374,7 +2588,13 @@ export function createCanvasModule<
               // been dragged carries no style attribute at all, exactly as
               // before.
               const declaredWidth = declaredPanelWidths.get(panel.kind);
-              const resizedWidth = panelWidths.get(panel.instanceId);
+              const windowState = presentedWindowState(panel.instanceId);
+              // A minimized or maximized Panel takes the width its Window
+              // State gives it; the width a drag set is kept for its return.
+              const resizedWidth =
+                windowState === "normal"
+                  ? panelWidths.get(panel.instanceId)
+                  : undefined;
               const actions = [
                 ...(actionRegistrations.get(panel.instanceId)?.values() ?? []),
               ].sort(
@@ -2411,6 +2631,8 @@ export function createCanvasModule<
                   "data-canvas-panel-context":
                     visible && !active ? "previous" : undefined,
                   "data-canvas-panel-id": panel.instanceId,
+                  "data-canvas-window":
+                    windowState === "normal" ? undefined : windowState,
                   "data-panel-kind": panel.kind,
                   hidden: !visible,
                   inert: !visible,
@@ -2447,7 +2669,25 @@ export function createCanvasModule<
                 },
                 createElement(
                   "header",
-                  { "data-canvas-panel-header": "" },
+                  {
+                    "data-canvas-panel-header": "",
+                    // A strip is one large target: pressing anywhere on it that
+                    // is not one of its own controls restores the Panel. The
+                    // Restore control is the keyboard's route to the same thing.
+                    onClick:
+                      windowState !== "minimized"
+                        ? undefined
+                        : (event: ReactMouseEvent<HTMLElement>) => {
+                            // Duck-typed rather than `instanceof Element`: a
+                            // press on a control's glyph targets an SVG node,
+                            // and the check must hold for it too.
+                            const pressed = event.target as {
+                              closest?: (selector: string) => unknown;
+                            };
+                            if (pressed.closest?.("button")) return;
+                            changeWindowState(panel, "normal");
+                          },
+                  },
                   // A registered visual title takes the heading's visible place
                   // rather than printing beside it. Both used to render, so an
                   // application whose visual title carried the record's name
@@ -2495,6 +2735,9 @@ export function createCanvasModule<
                           panel,
                         }),
                   ),
+                  ...(windowing
+                    ? windowControlButtons(panel, windowState)
+                    : []),
                   !panel.closable
                     ? null
                     : createElement(
@@ -2520,6 +2763,10 @@ export function createCanvasModule<
                   "div",
                   {
                     "data-canvas-panel-body": "",
+                    // Hidden, never unmounted: a minimized Panel keeps its
+                    // renderer, its state, and its lifecycle registrations.
+                    hidden: windowState === "minimized" ? true : undefined,
+                    inert: windowState === "minimized" ? true : undefined,
                     onScroll: (event: UIEvent<HTMLDivElement>) => {
                       panelScrollOffsets.current.set(
                         panel.instanceId,
@@ -2556,7 +2803,11 @@ export function createCanvasModule<
                 // A presentation showing a single Panel still offers nothing:
                 // that Panel is the Canvas, and dragging its edge would resize
                 // the surface rather than divide anything on it.
-                !visible || visiblePanelIds.length < 2
+                // A minimized or maximized Panel's width belongs to its Window
+                // State, so there is nothing for a separator to set.
+                !visible ||
+                  visiblePanelIds.length < 2 ||
+                  windowState !== "normal"
                   ? null
                   : createElement("div", {
                       "aria-label": announcementTemplates.resizeLabel({

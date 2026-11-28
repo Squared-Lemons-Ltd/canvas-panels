@@ -3261,3 +3261,310 @@ test("a declared Panel width is refused at definition time unless it is a plain 
     assert.throws(declaring({ active: hostile }), /plain CSS length values/);
   }
 });
+
+function windowedEngine() {
+  const root = defineRootPanel({ kind: "classes", title: "Classes" });
+  const classPanel = definePanel({
+    kind: "class",
+    title: ({ name }) => name,
+    persistence: {
+      mode: "navigation",
+      version: 1,
+      codec: {
+        encode: ({ name }) => ({ name }),
+        validate: (value) =>
+          typeof value === "object" &&
+          value !== null &&
+          typeof value.name === "string",
+        decode: (value) => ({ name: value.name }),
+        migrations: [],
+      },
+    },
+  });
+  const helpPanel = definePanel({
+    kind: "help",
+    title: () => "Help",
+    persistence: { mode: "transient" },
+  });
+  const engine = createPanelEngine({ root, panels: [classPanel, helpPanel] });
+  for (const name of ["Class A", "Class B"]) {
+    engine.open({ panel: classPanel.reference({ name }) });
+  }
+  const [rootPanel, first, second] = engine.getSnapshot().panels;
+  return { engine, classPanel, helpPanel, rootPanel, first, second };
+}
+
+function windowLayout(engine) {
+  const { maximizedPanelId, minimizedPanelIds } = engine.getSnapshot();
+  return { maximizedPanelId, minimizedPanelIds: [...minimizedPanelIds] };
+}
+
+test("maximizing a Panel minimizes every other, and restoring any Panel returns the default layout", () => {
+  const { engine, rootPanel, first, second } = windowedEngine();
+  assert.deepEqual(windowLayout(engine), {
+    maximizedPanelId: null,
+    minimizedPanelIds: [],
+  });
+  const before = engine.getSnapshot();
+
+  const maximized = engine.setWindowState({
+    target: first.instanceRef,
+    state: "maximized",
+  });
+  assert.deepEqual(maximized, {
+    status: "updated",
+    command: "setWindowState",
+    panelId: first.instanceId,
+    windowState: "maximized",
+    navigationIntent: "replace",
+  });
+  assert.deepEqual(windowLayout(engine), {
+    maximizedPanelId: first.instanceId,
+    minimizedPanelIds: [rootPanel.instanceId, second.instanceId],
+  });
+  // Presentation, not navigation: the stack and the Active Panel are untouched.
+  assert.equal(engine.getSnapshot().panels, before.panels);
+  assert.equal(engine.getSnapshot().activePanelId, before.activePanelId);
+  assert.equal(engine.getSnapshot().navigationIntent, "replace");
+
+  assert.equal(
+    engine.setWindowState({ target: first.instanceRef, state: "maximized" })
+      .status,
+    "unchanged",
+  );
+  // A Panel that is already minimized because another is maximized stays so.
+  assert.equal(
+    engine.setWindowState({ target: second.instanceRef, state: "minimized" })
+      .status,
+    "unchanged",
+  );
+
+  // Restoring one of the strips leaves the maximize entirely.
+  const restored = engine.setWindowState({
+    target: rootPanel.instanceRef,
+    state: "normal",
+  });
+  assert.equal(restored.status, "updated");
+  assert.equal(restored.windowState, "normal");
+  assert.deepEqual(windowLayout(engine), {
+    maximizedPanelId: null,
+    minimizedPanelIds: [],
+  });
+
+  engine.setWindowState({ target: second.instanceRef, state: "maximized" });
+  engine.setWindowState({ target: second.instanceRef, state: "normal" });
+  assert.deepEqual(windowLayout(engine), {
+    maximizedPanelId: null,
+    minimizedPanelIds: [],
+  });
+});
+
+test("minimizing is per Panel, and minimizing the maximized Panel gives the others their width back", () => {
+  const { engine, rootPanel, first, second } = windowedEngine();
+  engine.setWindowState({ target: second.instanceRef, state: "minimized" });
+  engine.setWindowState({ target: rootPanel.instanceRef, state: "minimized" });
+  // Kept in stack order whatever order they were minimized in.
+  assert.deepEqual(windowLayout(engine), {
+    maximizedPanelId: null,
+    minimizedPanelIds: [rootPanel.instanceId, second.instanceId],
+  });
+  engine.setWindowState({ target: second.instanceRef, state: "normal" });
+  assert.deepEqual(windowLayout(engine), {
+    maximizedPanelId: null,
+    minimizedPanelIds: [rootPanel.instanceId],
+  });
+
+  engine.setWindowState({ target: first.instanceRef, state: "maximized" });
+  const minimized = engine.setWindowState({
+    target: first.instanceRef,
+    state: "minimized",
+  });
+  assert.equal(minimized.windowState, "minimized");
+  assert.deepEqual(windowLayout(engine), {
+    maximizedPanelId: null,
+    minimizedPanelIds: [first.instanceId],
+  });
+});
+
+test("any change to which Panels are open returns every Panel to normal, and activation keeps the layout", () => {
+  const { engine, classPanel, rootPanel, first, second } = windowedEngine();
+  engine.setWindowState({ target: first.instanceRef, state: "maximized" });
+
+  engine.activate({ target: rootPanel.instanceRef });
+  assert.equal(engine.getSnapshot().maximizedPanelId, first.instanceId);
+
+  engine.open({
+    originId: second.instanceId,
+    panel: classPanel.reference({ name: "Class C" }),
+  });
+  assert.deepEqual(windowLayout(engine), {
+    maximizedPanelId: null,
+    minimizedPanelIds: [],
+  });
+
+  engine.setWindowState({ target: first.instanceRef, state: "minimized" });
+  engine.close({
+    target: targetFor(engine, engine.getSnapshot().deepestPanelId),
+  });
+  assert.deepEqual(windowLayout(engine), {
+    maximizedPanelId: null,
+    minimizedPanelIds: [],
+  });
+
+  engine.setWindowState({ target: second.instanceRef, state: "maximized" });
+  engine.collapse({ target: first.instanceRef });
+  assert.deepEqual(windowLayout(engine), {
+    maximizedPanelId: null,
+    minimizedPanelIds: [],
+  });
+});
+
+test("a Window State command refuses a Ref it cannot honour, and waits out a Guarded Transition", () => {
+  const { engine, first, second } = windowedEngine();
+  const other = windowedEngine();
+
+  const foreign = engine.setWindowState({
+    target: other.first.instanceRef,
+    state: "maximized",
+  });
+  assert.equal(foreign.status, "rejected");
+  assert.equal(foreign.reason, "foreign-workspace");
+
+  const fabricated = engine.setWindowState({
+    target: { ...first.instanceRef },
+    state: "maximized",
+  });
+  assert.equal(fabricated.reason, "invalid-panel-reference");
+
+  engine.registerLifecycle({
+    target: second.instanceRef,
+    lifecycle: {
+      guard: () => ({ status: "confirm", message: "Unsaved" }),
+      save: async () => {},
+      discard: async () => {},
+    },
+  });
+  assert.equal(
+    engine.close({ target: second.instanceRef }).status,
+    "confirmation-required",
+  );
+  const during = engine.setWindowState({
+    target: first.instanceRef,
+    state: "maximized",
+  });
+  assert.equal(during.reason, "transition-in-progress");
+  assert.equal(engine.getSnapshot().maximizedPanelId, null);
+});
+
+test("a stale Ref is refused, and an unknown Window State throws", () => {
+  const { engine, first, second } = windowedEngine();
+  engine.close({ target: second.instanceRef });
+  const stale = engine.setWindowState({
+    target: second.instanceRef,
+    state: "minimized",
+  });
+  assert.equal(stale.reason, "stale-panel");
+  assert.throws(
+    () => engine.setWindowState({ target: first.instanceRef, state: "docked" }),
+    TypeError,
+  );
+});
+
+test("a default layout keeps the version 1 document, and a Window State round-trips as version 2", async () => {
+  const { engine, helpPanel, rootPanel, first, second } = windowedEngine();
+  const plain = engine.encodeNavigationDocument();
+  assert.equal(JSON.parse(plain).version, 1);
+  assert.deepEqual(Object.keys(JSON.parse(plain)), ["panels", "version"]);
+
+  engine.setWindowState({ target: first.instanceRef, state: "maximized" });
+  const maximized = engine.encodeNavigationDocument();
+  assert.deepEqual(JSON.parse(maximized), {
+    panels: JSON.parse(plain).panels,
+    version: 2,
+    windows: { maximized: 1 },
+  });
+  const decoded = engine.decodeNavigationDocument(maximized);
+  assert.equal(decoded.status, "decoded");
+  assert.deepEqual(decoded.windows, {
+    maximizedIndex: 1,
+    minimizedIndices: [0, 2],
+  });
+  const restored = await engine.restoreNavigationDocument(maximized, {
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(restored.windows, decoded.windows);
+
+  engine.setWindowState({ target: first.instanceRef, state: "normal" });
+  engine.setWindowState({ target: rootPanel.instanceRef, state: "minimized" });
+  engine.setWindowState({ target: second.instanceRef, state: "minimized" });
+  assert.deepEqual(JSON.parse(engine.encodeNavigationDocument()).windows, {
+    minimized: [0, 2],
+  });
+
+  // A Window State past the first transient Panel has nowhere to go.
+  engine.setWindowState({ target: rootPanel.instanceRef, state: "normal" });
+  engine.setWindowState({ target: second.instanceRef, state: "normal" });
+  engine.open({ panel: helpPanel.reference({}) });
+  const help = engine.getSnapshot().panels.at(-1);
+  engine.setWindowState({ target: help.instanceRef, state: "minimized" });
+  assert.equal(JSON.parse(engine.encodeNavigationDocument()).version, 1);
+
+  // A fresh Workspace takes the stack and the layout together.
+  // A Ref is only honoured by the engine whose definitions issued it, so the
+  // fresh Workspace decodes the document itself.
+  const fresh = windowedEngine().engine;
+  fresh.close({ target: fresh.getSnapshot().panels[1].instanceRef });
+  const freshDecoded = fresh.decodeNavigationDocument(maximized);
+  const outcome = fresh.restoreStack({
+    references: freshDecoded.references,
+    windows: freshDecoded.windows,
+  });
+  assert.equal(outcome.status, "restored");
+  const panels = fresh.getSnapshot().panels;
+  assert.equal(fresh.getSnapshot().maximizedPanelId, panels[1].instanceId);
+  assert.deepEqual(
+    [...fresh.getSnapshot().minimizedPanelIds],
+    [panels[0].instanceId, panels[2].instanceId],
+  );
+
+  // The same stack with a different layout is still applied.
+  const same = fresh.restoreStack({
+    references: freshDecoded.references,
+    navigationIntent: "none",
+    windows: { maximizedIndex: null, minimizedIndices: [] },
+  });
+  assert.equal(same.status, "unchanged");
+  assert.equal(fresh.getSnapshot().maximizedPanelId, null);
+  assert.equal(fresh.getSnapshot().navigationIntent, "none");
+});
+
+test("a malformed Window State layout fails the whole document closed", () => {
+  const { engine } = windowedEngine();
+  const panels = JSON.parse(engine.encodeNavigationDocument()).panels;
+  const document = (fields) => JSON.stringify({ panels, ...fields });
+
+  for (const [fields, path] of [
+    [{ version: 2 }, "$"],
+    [{ version: 1, windows: { maximized: 0 } }, "$"],
+    [{ version: 2, windows: { maximized: 3 } }, "$.windows.maximized"],
+    [{ version: 2, windows: { maximized: -1 } }, "$.windows.maximized"],
+    [{ version: 2, windows: { maximized: 1.5 } }, "$.windows.maximized"],
+    [{ version: 2, windows: { minimized: [] } }, "$.windows.minimized"],
+    [{ version: 2, windows: { minimized: [2, 1] } }, "$.windows.minimized"],
+    [{ version: 2, windows: { minimized: [1, 1] } }, "$.windows.minimized"],
+    [{ version: 2, windows: { minimized: [0, 9] } }, "$.windows.minimized"],
+    [{ version: 2, windows: { maximized: 1, minimized: [0] } }, "$.windows"],
+    [{ version: 2, windows: [] }, "$.windows"],
+    [{ version: 2, windows: null }, "$.windows"],
+  ]) {
+    const decoded = engine.decodeNavigationDocument(document(fields));
+    assert.equal(decoded.status, "rejected", JSON.stringify(fields));
+    assert.deepEqual(
+      decoded.diagnostic,
+      { code: "invalid-document", path },
+      JSON.stringify(fields),
+    );
+  }
+  const future = engine.decodeNavigationDocument(document({ version: 3 }));
+  assert.equal(future.diagnostic.code, "unsupported-schema");
+});

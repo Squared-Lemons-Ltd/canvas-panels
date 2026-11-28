@@ -257,9 +257,64 @@ export type PanelEngineSnapshot = Readonly<{
    */
   navigationIntent: NavigationIntent;
   transition: PendingGuardedTransition | null;
+  /**
+   * The Panel whose Window State is `maximized`, or `null`. While one Panel is
+   * maximized every other Panel is minimized, so this and
+   * {@link minimizedPanelIds} never disagree.
+   */
+  maximizedPanelId: PanelInstanceId | null;
+  /** Every minimized Panel, in stack order. */
+  minimizedPanelIds: readonly PanelInstanceId[];
 }>;
 
 export type NavigationIntent = "push" | "replace" | "none";
+
+/**
+ * How one Panel is presented in a desktop Canvas: at its own width, reduced to
+ * a strip, or filling the width the minimized Panels leave. It is presentation
+ * that persists — carried in the Navigation Document — but it never changes the
+ * Panel Stack, and any change to which Panels are open returns every Panel to
+ * `normal`.
+ */
+export type PanelWindowState = "normal" | "minimized" | "maximized";
+
+/**
+ * Window States by stack position, the Root Panel being position 0. This is the
+ * form a Navigation Document carries, because a document never knows Panel
+ * Instance IDs. While a Panel is maximized, every other position is listed as
+ * minimized.
+ */
+export type NavigationWindowLayout = Readonly<{
+  maximizedIndex: number | null;
+  minimizedIndices: readonly number[];
+}>;
+
+export type SetWindowStateOutcome =
+  | Readonly<{
+      status: "updated";
+      command: "setWindowState";
+      panelId: PanelInstanceId;
+      windowState: PanelWindowState;
+      navigationIntent: "replace";
+    }>
+  | Readonly<{
+      status: "unchanged";
+      command: "setWindowState";
+      panelId: PanelInstanceId;
+      windowState: PanelWindowState;
+      navigationIntent: "none";
+    }>
+  | Readonly<{
+      status: "rejected";
+      command: "setWindowState";
+      reason:
+        | "stale-panel"
+        | "invalid-panel"
+        | "invalid-panel-reference"
+        | "foreign-workspace"
+        | "transition-in-progress";
+      panelId: PanelInstanceId;
+    }>;
 
 export type OpenPanelCommand<
   Reference extends PanelReference = PanelReference,
@@ -529,6 +584,11 @@ export type NavigationDocumentDecodeOutcome<
       status: "decoded";
       references: readonly Reference[];
       normalized: boolean;
+      /**
+       * The Window States the document carries, by stack position. A document
+       * that records none decodes to an empty layout.
+       */
+      windows: NavigationWindowLayout;
     }>
   | Readonly<{
       status: "rejected";
@@ -556,6 +616,7 @@ export type NavigationRestorationOutcome<
       references: readonly Reference[];
       navigationIntent: "none" | "replace";
       recovery: null;
+      windows: NavigationWindowLayout;
     }>
   | Readonly<{
       status: "recovered";
@@ -589,6 +650,18 @@ export type PanelEngine<Reference extends PanelReference = PanelReference> =
       breakpoint: CanvasBreakpoint;
     }) => PresentationOutcome;
     /**
+     * Minimizes, maximizes, or returns one Panel to its normal width.
+     * Maximizing a Panel minimizes every other; returning a maximized Panel to
+     * `normal`, or returning any Panel to `normal` while another is maximized,
+     * returns every Panel to `normal`. It changes presentation, never the Panel
+     * Stack, and reports `replace` so a Navigation Adapter keeps the address
+     * current without adding a history entry.
+     */
+    setWindowState: (command: {
+      target: PanelInstanceRef;
+      state: PanelWindowState;
+    }) => SetWindowStateOutcome;
+    /**
      * Moves the Panel Stack to the Panels `references` describes, resolving
      * every affected Transition Guard as one Guarded Transition and committing
      * atomically. Panels shared with the current stack keep their identity and
@@ -600,10 +673,17 @@ export type PanelEngine<Reference extends PanelReference = PanelReference> =
      * codec leaves behind — a fetched title, a render hint — is not identity
      * and does not rebuild the Panel that carries it. A transient Kind has no
      * descriptor, and there its whole input is the identity.
+     *
+     * `windows`, when given, is the Window State layout the restored stack
+     * takes, applied as part of the same commit — or on its own when the stack
+     * is already there. Omitted, the ordinary rule applies: a stack that
+     * changes returns every Panel to `normal`, and one that does not keeps its
+     * layout.
      */
     restoreStack: (command: {
       references: readonly Reference[];
       navigationIntent?: NavigationIntent;
+      windows?: NavigationWindowLayout;
     }) => RestoreStackOutcome;
     registerLifecycle: (command: {
       target: PanelInstanceRef;
@@ -701,7 +781,17 @@ function cloneAndFreezePanelInput<Input>(input: Input): DeepReadonly<Input> {
   return clone as DeepReadonly<Input>;
 }
 
+/**
+ * Version 1 carries Panels only. Version 2 adds the Window State layout, and is
+ * written only when some Panel is not `normal`, so a stack in its default
+ * layout keeps the exact document — and the exact address — it always had.
+ */
 const navigationDocumentSchemaVersion = 1;
+const windowedNavigationDocumentSchemaVersion = 2;
+const emptyWindowLayout: NavigationWindowLayout = Object.freeze({
+  maximizedIndex: null,
+  minimizedIndices: Object.freeze([]),
+});
 const maximumNavigationDocumentBytes = 16_384;
 const maximumNavigationDocumentPanels = 32;
 const maximumNavigationDescriptorDepth = 32;
@@ -850,6 +940,100 @@ function resolveVisiblePanelIds(
       .slice(Math.max(0, activeIndex - previousContext), activeIndex + 1)
       .map(({ instanceId }) => instanceId),
   );
+}
+
+type WindowAssignment = Readonly<{
+  maximizedPanelId: PanelInstanceId | null;
+  minimizedPanelIds: readonly PanelInstanceId[];
+}>;
+
+const noWindowAssignment: WindowAssignment = Object.freeze({
+  maximizedPanelId: null,
+  minimizedPanelIds: Object.freeze([]),
+});
+
+/**
+ * The layout one Window State command leaves. Maximizing is the only command
+ * that touches other Panels on the way in, and leaving a maximize — by
+ * restoring any Panel — undoes all of it, so a maximized Canvas is always one
+ * press from the layout it came from.
+ */
+function nextWindowAssignment(
+  panels: readonly OpenPanel[],
+  current: WindowAssignment,
+  panelId: PanelInstanceId,
+  state: PanelWindowState,
+): WindowAssignment {
+  const ids = panels.map(({ instanceId }) => instanceId);
+  if (state === "maximized") {
+    return {
+      maximizedPanelId: panelId,
+      minimizedPanelIds: ids.filter((id) => id !== panelId),
+    };
+  }
+  if (current.maximizedPanelId !== null) {
+    if (state === "normal") return noWindowAssignment;
+    // Minimizing the maximized Panel puts it away and gives the others their
+    // width back. Every other Panel is already minimized.
+    return current.maximizedPanelId === panelId
+      ? { maximizedPanelId: null, minimizedPanelIds: [panelId] }
+      : current;
+  }
+  const minimized = new Set(current.minimizedPanelIds);
+  if (state === "minimized") minimized.add(panelId);
+  else minimized.delete(panelId);
+  return {
+    maximizedPanelId: null,
+    minimizedPanelIds: ids.filter((id) => minimized.has(id)),
+  };
+}
+
+function sameWindowAssignment(
+  left: WindowAssignment,
+  right: WindowAssignment,
+): boolean {
+  return (
+    left.maximizedPanelId === right.maximizedPanelId &&
+    left.minimizedPanelIds.length === right.minimizedPanelIds.length &&
+    left.minimizedPanelIds.every(
+      (id, index) => id === right.minimizedPanelIds[index],
+    )
+  );
+}
+
+function windowStateOf(
+  assignment: WindowAssignment,
+  panelId: PanelInstanceId,
+): PanelWindowState {
+  if (assignment.maximizedPanelId === panelId) return "maximized";
+  return assignment.minimizedPanelIds.includes(panelId)
+    ? "minimized"
+    : "normal";
+}
+
+/** Resolves stack positions onto the Panels now open, dropping any past them. */
+function windowAssignmentFromLayout(
+  panels: readonly OpenPanel[],
+  layout: NavigationWindowLayout,
+): WindowAssignment {
+  if (layout.maximizedIndex !== null) {
+    const maximized = panels[layout.maximizedIndex];
+    if (maximized) {
+      return nextWindowAssignment(
+        panels,
+        noWindowAssignment,
+        maximized.instanceId,
+        "maximized",
+      );
+    }
+  }
+  const minimized = new Set(layout.minimizedIndices);
+  return {
+    maximizedPanelId: null,
+    minimizedPanelIds: panels
+      .filter((_, index) => minimized.has(index))
+      .map(({ instanceId }) => instanceId),
+  };
 }
 
 function utf8ByteLength(value: string): number {
@@ -1415,6 +1599,8 @@ export function createPanelEngine<
     breakpoint: "desktop" as CanvasBreakpoint,
     navigationIntent: "none" as NavigationIntent,
     transition: null,
+    maximizedPanelId: null,
+    minimizedPanelIds: Object.freeze([]),
   }) as PanelEngineSnapshot;
   const listeners = new Set<() => void>();
   type RegisteredLifecycle = PanelLifecycle & Readonly<{ dirty: boolean }>;
@@ -1540,6 +1726,7 @@ export function createPanelEngine<
     panels: readonly OpenPanel[],
     activePanelId: PanelInstanceId | undefined,
     navigationIntent: NavigationIntent,
+    windows?: WindowAssignment,
   ) => {
     const deepestPanel = panels.at(-1);
     if (!deepestPanel || activePanelId === undefined) {
@@ -1550,6 +1737,24 @@ export function createPanelEngine<
     }
 
     pendingTransition?.abortController.abort();
+
+    // Window State is a layout of the Panels that are open. A change to which
+    // Panels those are leaves nothing for the old layout to describe, so it
+    // returns to normal unless the caller is installing a layout of its own.
+    const samePanels =
+      panels.length === snapshot.panels.length &&
+      panels.every(
+        (panel, index) =>
+          panel.instanceId === snapshot.panels[index]?.instanceId,
+      );
+    const assignment: WindowAssignment =
+      windows ??
+      (samePanels
+        ? {
+            maximizedPanelId: snapshot.maximizedPanelId,
+            minimizedPanelIds: snapshot.minimizedPanelIds,
+          }
+        : noWindowAssignment);
 
     snapshot = Object.freeze({
       workspaceId,
@@ -1565,6 +1770,8 @@ export function createPanelEngine<
       breakpoint: snapshot.breakpoint,
       navigationIntent,
       transition: snapshot.transition,
+      maximizedPanelId: assignment.maximizedPanelId,
+      minimizedPanelIds: Object.freeze([...assignment.minimizedPanelIds]),
     });
     notifySubscribers();
   };
@@ -1736,11 +1943,29 @@ export function createPanelEngine<
           version: definition.persistence.version,
         });
       }
+      // Positions only reach as far as the document does: a Window State on a
+      // Panel past the first transient one has nothing to be restored onto.
+      const recorded = snapshot.panels.slice(0, panels.length + 1);
+      const maximizedIndex = recorded.findIndex(
+        ({ instanceId }) => instanceId === snapshot.maximizedPanelId,
+      );
+      const minimizedIndices = recorded.flatMap(({ instanceId }, index) =>
+        snapshot.minimizedPanelIds.includes(instanceId) ? [index] : [],
+      );
+      const windows: JsonValue | null =
+        maximizedIndex >= 0
+          ? { maximized: maximizedIndex }
+          : minimizedIndices.length > 0
+            ? { minimized: minimizedIndices }
+            : null;
       const encoded = canonicalJson(
-        {
-          panels,
-          version: navigationDocumentSchemaVersion,
-        },
+        windows === null
+          ? { panels, version: navigationDocumentSchemaVersion }
+          : {
+              panels,
+              version: windowedNavigationDocumentSchemaVersion,
+              windows,
+            },
         maximumNavigationDescriptorDepth + 3,
       );
       if (utf8ByteLength(encoded) > maximumNavigationDocumentBytes) {
@@ -1784,13 +2009,20 @@ export function createPanelEngine<
       } catch {
         return reject("invalid-json", "$");
       }
+      if (!isPlainRecord(document)) {
+        return reject("invalid-document", "$");
+      }
+      const windowed =
+        document.version === windowedNavigationDocumentSchemaVersion;
       if (
-        !isPlainRecord(document) ||
-        !hasExactKeys(document, ["panels", "version"])
+        !hasExactKeys(
+          document,
+          windowed ? ["panels", "version", "windows"] : ["panels", "version"],
+        )
       ) {
         return reject("invalid-document", "$");
       }
-      if (document.version !== navigationDocumentSchemaVersion) {
+      if (document.version !== navigationDocumentSchemaVersion && !windowed) {
         return reject("unsupported-schema", "$.version");
       }
       if (!Array.isArray(document.panels)) {
@@ -1798,6 +2030,54 @@ export function createPanelEngine<
       }
       if (document.panels.length > maximumNavigationDocumentPanels) {
         return reject("too-many-panels", "$.panels");
+      }
+      // Validated before any Panel so a malformed layout fails the whole
+      // document closed, exactly as a malformed descriptor does. Positions
+      // count the implicit Root Panel as 0.
+      let windows = emptyWindowLayout;
+      if (windowed) {
+        const recorded = document.windows;
+        const lastIndex = document.panels.length;
+        const isPosition = (value: unknown): value is number =>
+          Number.isSafeInteger(value) &&
+          (value as number) >= 0 &&
+          (value as number) <= lastIndex;
+        if (isPlainRecord(recorded) && hasExactKeys(recorded, ["maximized"])) {
+          if (!isPosition(recorded.maximized)) {
+            return reject("invalid-document", "$.windows.maximized");
+          }
+          const maximizedIndex = recorded.maximized;
+          windows = Object.freeze({
+            maximizedIndex,
+            minimizedIndices: Object.freeze(
+              Array.from({ length: lastIndex + 1 }, (_, index) => index).filter(
+                (index) => index !== maximizedIndex,
+              ),
+            ),
+          });
+        } else if (
+          isPlainRecord(recorded) &&
+          hasExactKeys(recorded, ["minimized"])
+        ) {
+          const minimized = recorded.minimized;
+          if (
+            !Array.isArray(minimized) ||
+            minimized.length === 0 ||
+            !minimized.every(
+              (index, position) =>
+                isPosition(index) &&
+                (position === 0 || index > (minimized[position - 1] as number)),
+            )
+          ) {
+            return reject("invalid-document", "$.windows.minimized");
+          }
+          windows = Object.freeze({
+            maximizedIndex: null,
+            minimizedIndices: Object.freeze([...(minimized as number[])]),
+          });
+        } else {
+          return reject("invalid-document", "$.windows");
+        }
       }
       let normalized = false;
       for (let index = 0; index < document.panels.length; index += 1) {
@@ -1871,6 +2151,7 @@ export function createPanelEngine<
           Definitions[number]
         >[],
         normalized,
+        windows,
       });
     },
     restoreNavigationDocument: async (encoded, { signal }) => {
@@ -1964,6 +2245,7 @@ export function createPanelEngine<
         references: decodedReferences,
         navigationIntent: decoded.normalized ? "replace" : "none",
         recovery: null,
+        windows: decoded.windows,
       });
     },
     subscribe: (listener: () => void) => {
@@ -1995,6 +2277,73 @@ export function createPanelEngine<
       });
       notifySubscribers();
       return Object.freeze({ status: "updated", breakpoint } as const);
+    },
+    setWindowState: ({ target, state }) => {
+      const panelId = target.instanceId;
+      const reject = (
+        reason: Extract<
+          SetWindowStateOutcome,
+          { status: "rejected" }
+        >["reason"],
+      ): SetWindowStateOutcome =>
+        Object.freeze({
+          status: "rejected",
+          command: "setWindowState",
+          reason,
+          panelId,
+        });
+      if (target.workspaceId !== workspaceId)
+        return reject("foreign-workspace");
+      if (!issuedInstanceRefs.has(target)) {
+        return reject("invalid-panel-reference");
+      }
+      const panel = snapshot.panels.find(
+        (candidate) => candidate.instanceId === panelId,
+      );
+      if (!panel) {
+        return reject(
+          issuedPanelIds.has(panelId) ? "stale-panel" : "invalid-panel",
+        );
+      }
+      if (panel.kind !== target.kind) return reject("invalid-panel-reference");
+      if (
+        state !== "normal" &&
+        state !== "minimized" &&
+        state !== "maximized"
+      ) {
+        throw new TypeError(`Unknown Panel Window State: ${String(state)}`);
+      }
+      // A Guarded Transition is deciding which Panels stay open; a layout of
+      // the ones open now could only be thrown away when it commits.
+      if (pendingTransition) return reject("transition-in-progress");
+
+      const current: WindowAssignment = {
+        maximizedPanelId: snapshot.maximizedPanelId,
+        minimizedPanelIds: snapshot.minimizedPanelIds,
+      };
+      const next = nextWindowAssignment(
+        snapshot.panels,
+        current,
+        panelId,
+        state,
+      );
+      if (sameWindowAssignment(current, next)) {
+        return Object.freeze({
+          status: "unchanged",
+          command: "setWindowState",
+          panelId,
+          windowState: windowStateOf(current, panelId),
+          navigationIntent: "none",
+        });
+      }
+      publish(snapshot.panels, snapshot.activePanelId, "replace", next);
+      return Object.freeze({
+        status: "updated",
+        command: "setWindowState",
+        panelId,
+        windowState: windowStateOf(next, panelId),
+        navigationIntent: "replace",
+      });
     },
     registerLifecycle: ({ target, lifecycle }) => {
       const panel = snapshot.panels.find(
@@ -2764,7 +3113,7 @@ export function createPanelEngine<
       }
       return commitClose();
     },
-    restoreStack: ({ references, navigationIntent = "push" }) => {
+    restoreStack: ({ references, navigationIntent = "push", windows }) => {
       if (pendingTransition) {
         return Object.freeze({
           status: "rejected",
@@ -2817,6 +3166,26 @@ export function createPanelEngine<
       const removedPanels = snapshot.panels.slice(sharedCount + 1);
       const openedTargets = targets.slice(sharedCount);
       if (removedPanels.length === 0 && openedTargets.length === 0) {
+        // The stack is already there, but the layout it was asked for may not
+        // be: a traversal between two entries that differ only in Window State.
+        const layout =
+          windows === undefined
+            ? undefined
+            : windowAssignmentFromLayout(snapshot.panels, windows);
+        if (
+          layout !== undefined &&
+          !sameWindowAssignment(layout, {
+            maximizedPanelId: snapshot.maximizedPanelId,
+            minimizedPanelIds: snapshot.minimizedPanelIds,
+          })
+        ) {
+          publish(
+            snapshot.panels,
+            snapshot.activePanelId,
+            navigationIntent === "none" ? "none" : "replace",
+            layout,
+          );
+        }
         return Object.freeze({
           status: "unchanged",
           command: "restore",
@@ -2853,7 +3222,14 @@ export function createPanelEngine<
         const panels = [...retainedPanels, ...openedPanels];
         const activePanel = panels.at(-1);
         if (!activePanel) throw new Error("Restoration must retain Root");
-        publish(panels, activePanel.instanceId, navigationIntent);
+        publish(
+          panels,
+          activePanel.instanceId,
+          navigationIntent,
+          windows === undefined
+            ? undefined
+            : windowAssignmentFromLayout(panels, windows),
+        );
         return Object.freeze({
           status: "restored",
           removedPanelIds,

@@ -58,6 +58,7 @@
     /* Panel metrics */
     --canvas-panel-width: min(24rem, 84vw);
     --canvas-panel-active-width: min(36rem, 90vw);
+    --canvas-panel-minimized-width: 3rem;
     --canvas-panel-min-height: 24rem;
     --canvas-panel-gap: 0;
     /*
@@ -543,6 +544,60 @@
    * queries mirror `canvasBreakpointQueries`, so the first paint matches the
    * presentation the Panel Engine resolves once it hydrates.
    */
+  /*
+   * Window State. A minimized Panel is a strip: its header turned on its side,
+   * its body hidden but still mounted. A maximized Panel takes every pixel the
+   * strips leave — it starts from the Active Panel width and grows into the
+   * rest, so a Canvas narrower than that still scrolls rather than crushing
+   * it. The package only ever emits these on the desktop presentation.
+   */
+  [data-canvas-panel][data-canvas-window="minimized"] {
+    cursor: pointer;
+    flex-basis: var(--canvas-panel-minimized-width);
+  }
+
+  [data-canvas-panel][data-canvas-window="maximized"] {
+    flex-basis: var(--canvas-panel-active-width);
+    flex-grow: 1;
+  }
+
+  [data-canvas-window="minimized"] > [data-canvas-panel-header] {
+    border-bottom: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0.5rem 0;
+  }
+
+  /*
+   * The strip keeps what identifies the Panel and what brings it back. Header
+   * Actions and Close stay mounted — they are registered against the Panel,
+   * not against its width — and simply leave the strip's layout.
+   */
+  [data-canvas-window="minimized"]
+    > [data-canvas-panel-header]
+    > :is([data-canvas-action], [data-canvas-panel-close]) {
+    display: none;
+  }
+
+  [data-canvas-window="minimized"] > [data-canvas-panel-header] > button {
+    margin: 0;
+  }
+
+  [data-canvas-window="minimized"] > [data-canvas-panel-header] > h2,
+  [data-canvas-window="minimized"]
+    > [data-canvas-panel-header]
+    > [data-canvas-dirty-label] {
+    min-height: 0;
+    order: 1;
+    writing-mode: vertical-rl;
+  }
+
+  /* The body's own `display` would otherwise outrank the attribute. */
+  [data-canvas-panel-body][hidden] {
+    display: none;
+  }
+
   @media (max-width: 79.999rem) {
     [data-canvas-panel],
     [data-canvas-panel][data-active] {

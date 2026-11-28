@@ -9,8 +9,13 @@ import {
   createPanelEngine,
   definePanel,
   defineRootPanel,
+  encodeNavigationParameter,
 } from "../packages/canvas-panels/dist/core/index.js";
-import { useCanvasNavigationSync } from "../packages/canvas-panels/dist/next/index.js";
+import {
+  seedCanvasNavigation,
+  useCanvasNavigationSync,
+} from "../packages/canvas-panels/dist/next/index.js";
+import { readCanvasNavigationState } from "../packages/canvas-panels/dist/next/server.js";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://canvas-panels.test/",
@@ -746,4 +751,80 @@ test("Workspaces on different namespaces each own their own parameter", () => {
   assert.deepEqual(ownership, ["url", "url"]);
   assert.deepEqual(firstSession.writes(), ["replace", "push"]);
   assert.deepEqual(secondSession.writes(), ["replace", "push"]);
+});
+
+function windowLayout(engine) {
+  const snapshot = engine.getSnapshot();
+  const position = (id) =>
+    snapshot.panels.findIndex(({ instanceId }) => instanceId === id);
+  return {
+    maximized:
+      snapshot.maximizedPanelId === null
+        ? null
+        : position(snapshot.maximizedPanelId),
+    minimized: snapshot.minimizedPanelIds.map(position),
+  };
+}
+
+test("a Window State change replaces the current entry, and Back brings an entry's layout back with its stack", () => {
+  const { engine, section, restores } = createWorkspace();
+  const session = createSessionHistory();
+  mount({
+    engine,
+    history: session.history,
+    location,
+    initialState: { status: "absent" },
+  });
+  openSection(engine, section, "section-a");
+  openSection(engine, section, "section-b");
+
+  act(() => {
+    engine.setWindowState({
+      target: engine.getSnapshot().panels[1].instanceRef,
+      state: "maximized",
+    });
+  });
+  // Recorded in the address, but never as an entry of its own.
+  assert.deepEqual(session.writes(), ["replace", "push", "push", "replace"]);
+  assert.equal(session.entries.length, 3);
+
+  openSection(engine, section, "section-c");
+  assert.deepEqual(windowLayout(engine), { maximized: null, minimized: [] });
+
+  act(() => {
+    session.back();
+  });
+  assert.deepEqual(kinds(engine), ["classes", "section", "section"]);
+  assert.deepEqual(windowLayout(engine), { maximized: 1, minimized: [0, 2] });
+  assert.deepEqual(restores.at(-1)?.windows, {
+    maximizedIndex: 1,
+    minimizedIndices: [0, 2],
+  });
+
+  act(() => {
+    session.back();
+  });
+  assert.deepEqual(windowLayout(engine), { maximized: null, minimized: [] });
+});
+
+test("seeding from the server gives the stack the layout its document recorded", () => {
+  const source = createWorkspace();
+  for (const id of ["section-a", "section-b"]) {
+    source.engine.open({
+      originId: source.engine.getSnapshot().activePanelId,
+      panel: source.section.reference({ id }),
+    });
+  }
+  source.engine.setWindowState({
+    target: source.engine.getSnapshot().panels[2].instanceRef,
+    state: "minimized",
+  });
+  const state = readCanvasNavigationState({
+    canvas: encodeNavigationParameter(source.engine.encodeNavigationDocument()),
+  });
+
+  const { engine } = createWorkspace();
+  const seeded = seedCanvasNavigation(engine, state);
+  assert.deepEqual(seeded, { status: "seeded", panelCount: 2 });
+  assert.deepEqual(windowLayout(engine), { maximized: null, minimized: [2] });
 });

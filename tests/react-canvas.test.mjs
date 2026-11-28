@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { JSDOM } from "jsdom";
 import { createElement, Fragment, useRef, useState } from "react";
 
@@ -11,6 +17,7 @@ import {
   defineRootPanel,
 } from "../packages/canvas-panels/dist/core/index.js";
 import {
+  canvasAnnouncementTemplates,
   canvasPanelSizingBounds,
   createCanvasModule,
   defineCanvasContext,
@@ -3036,4 +3043,240 @@ test("a button Action renders an icon before its label and a description the but
   );
   assert.equal(action("publish").getAttribute("aria-label"), "Publish");
   rendered.unmount();
+});
+
+function windowedCanvas(options = {}) {
+  const root = defineRootPanel({ kind: "classes", title: "Classes" });
+  const classPanel = definePanel({ kind: "class", title: ({ name }) => name });
+  const presentations = [];
+  let Canvas;
+  Canvas = createCanvasModule({
+    root,
+    panels: [classPanel],
+    renderers: {
+      classes: () => createElement("p", null, "Class list"),
+      class: ({ descriptor }) => {
+        const presentation = Canvas.usePresentation();
+        presentations.push([descriptor.name, presentation.windowState]);
+        return createElement("input", {
+          "aria-label": `${descriptor.name} notes`,
+        });
+      },
+    },
+  });
+  const engine = createPanelEngine({ root, panels: [classPanel] });
+  for (const name of ["Class A", "Class B"]) {
+    engine.open({ panel: classPanel.reference({ name }) });
+  }
+  const result = render(
+    createElement(
+      Canvas.Provider,
+      { engine },
+      createElement(Canvas.Workspace, {
+        label: "Classes",
+        ...options,
+      }),
+    ),
+  );
+  const panelNamed = (title) =>
+    [...result.container.querySelectorAll("[data-canvas-panel]")].find(
+      (panel) => panel.querySelector("h2")?.textContent === title,
+    );
+  return { engine, result, panelNamed, presentations };
+}
+
+test("each Panel header offers Minimize and Maximize, and maximizing turns the others into strips", async () => {
+  const { engine, result, panelNamed, presentations } = windowedCanvas();
+  const classA = panelNamed("Class A");
+  const maximize = within(result.container).getByRole("button", {
+    name: "Maximize Class A",
+  });
+  assert.ok(
+    within(result.container).getByRole("button", { name: "Minimize Class A" }),
+  );
+  assert.ok(
+    within(result.container).getByRole("button", { name: "Maximize Classes" }),
+  );
+  assert.equal(maximize.getAttribute("data-canvas-window-control"), "maximize");
+  assert.equal(
+    maximize.querySelector("svg")?.getAttribute("aria-hidden"),
+    "true",
+  );
+  for (const panel of result.container.querySelectorAll(
+    "[data-canvas-panel]",
+  )) {
+    assert.equal(panel.hasAttribute("data-canvas-window"), false);
+  }
+
+  maximize.focus();
+  act(() => fireEvent.click(maximize));
+
+  assert.equal(classA.getAttribute("data-canvas-window"), "maximized");
+  assert.equal(
+    panelNamed("Classes").getAttribute("data-canvas-window"),
+    "minimized",
+  );
+  assert.equal(
+    panelNamed("Class B").getAttribute("data-canvas-window"),
+    "minimized",
+  );
+  // The pressed control is still the focused element, now offering Restore.
+  assert.ok(document.activeElement === maximize);
+  assert.equal(maximize.getAttribute("aria-label"), "Restore Class A");
+  assert.equal(maximize.getAttribute("data-canvas-window-control"), "restore");
+  // A strip keeps its heading and controls, hides its body, and has no
+  // separator; the maximized Panel has none either.
+  const classB = panelNamed("Class B");
+  const classBBody = classB.querySelector("[data-canvas-panel-body]");
+  assert.equal(classBBody.hidden, true);
+  assert.ok(classBBody.hasAttribute("inert"));
+  assert.ok(classB.querySelector("h2"));
+  assert.ok(
+    within(result.container).getByRole("button", { name: "Restore Class B" }),
+  );
+  assert.equal(
+    result.container.querySelectorAll("[data-canvas-panel-separator]").length,
+    0,
+  );
+  // The minimized renderer is hidden, never unmounted.
+  assert.ok(
+    within(result.container).getByLabelText("Class B notes", {
+      selector: "input",
+    }),
+  );
+  assert.equal(
+    result.container.querySelector("[data-canvas-announcer]").textContent,
+    "Class A maximized.",
+  );
+  assert.deepEqual(presentations.at(-1), ["Class B", "minimized"]);
+  assert.equal(engine.getSnapshot().navigationIntent, "replace");
+
+  act(() => fireEvent.click(maximize));
+  for (const panel of result.container.querySelectorAll(
+    "[data-canvas-panel]",
+  )) {
+    assert.equal(panel.hasAttribute("data-canvas-window"), false);
+  }
+  assert.equal(
+    result.container.querySelectorAll("[data-canvas-panel-separator]").length,
+    3,
+  );
+  assert.equal(
+    result.container.querySelector("[data-canvas-announcer]").textContent,
+    "Class A restored.",
+  );
+  result.unmount();
+});
+
+test("pressing a strip restores it, and pressing one of its controls does only what that control says", () => {
+  const { result, panelNamed } = windowedCanvas();
+  act(() =>
+    fireEvent.click(
+      within(result.container).getByRole("button", {
+        name: "Minimize Class B",
+      }),
+    ),
+  );
+  const classB = panelNamed("Class B");
+  assert.equal(classB.getAttribute("data-canvas-window"), "minimized");
+
+  act(() =>
+    fireEvent.click(
+      within(result.container).getByRole("button", {
+        name: "Maximize Class B",
+      }),
+    ),
+  );
+  assert.equal(classB.getAttribute("data-canvas-window"), "maximized");
+  act(() =>
+    fireEvent.click(
+      within(result.container).getByRole("button", {
+        name: "Minimize Class B",
+      }),
+    ),
+  );
+  assert.equal(classB.getAttribute("data-canvas-window"), "minimized");
+  assert.equal(panelNamed("Class A").hasAttribute("data-canvas-window"), false);
+
+  act(() => fireEvent.click(classB.querySelector("h2")));
+  assert.equal(classB.hasAttribute("data-canvas-window"), false);
+  result.unmount();
+});
+
+test("a Workspace can turn the window controls off, and then presents every Panel at its normal width", () => {
+  const { engine, result } = windowedCanvas({ windowControls: false });
+  act(() => {
+    engine.setWindowState({
+      target: engine.getSnapshot().panels[1].instanceRef,
+      state: "maximized",
+    });
+  });
+  assert.equal(
+    result.container.querySelectorAll("[data-canvas-window-control]").length,
+    0,
+  );
+  assert.equal(
+    result.container.querySelectorAll("[data-canvas-window]").length,
+    0,
+  );
+  for (const body of result.container.querySelectorAll(
+    "[data-canvas-panel-body]",
+  )) {
+    assert.equal(body.hidden, false);
+  }
+  result.unmount();
+});
+
+test("a Canvas showing one Panel offers no window controls", () => {
+  const root = defineRootPanel({ kind: "classes", title: "Classes" });
+  const Canvas = createCanvasModule({
+    root,
+    panels: [],
+    renderers: { classes: () => createElement("p", null, "Class list") },
+  });
+  const result = render(
+    createElement(
+      Canvas.Provider,
+      null,
+      createElement(Canvas.Workspace, { label: "Classes" }),
+    ),
+  );
+  assert.equal(
+    result.container.querySelectorAll("[data-canvas-window-control]").length,
+    0,
+  );
+  result.unmount();
+});
+
+test("focus inside a Panel body that is minimized moves to that Panel's heading", async () => {
+  const { engine, result, panelNamed } = windowedCanvas();
+  const notes = within(result.container).getByLabelText("Class A notes", {
+    selector: "input",
+  });
+  act(() => notes.focus());
+  act(() => {
+    engine.setWindowState({
+      target: engine.getSnapshot().panels[1].instanceRef,
+      state: "minimized",
+    });
+  });
+  await waitFor(() =>
+    assert.ok(
+      document.activeElement === panelNamed("Class A").querySelector("h2"),
+    ),
+  );
+  result.unmount();
+});
+
+test("window control names come from the replaceable templates", () => {
+  const { result } = windowedCanvas({
+    announcements: {
+      ...canvasAnnouncementTemplates,
+      windowControlLabel: ({ title, control }) => `${control}: ${title}`,
+    },
+  });
+  assert.ok(
+    within(result.container).getByRole("button", { name: "maximize: Class A" }),
+  );
+  result.unmount();
 });
