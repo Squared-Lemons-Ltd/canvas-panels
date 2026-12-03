@@ -2129,15 +2129,9 @@ export function createCanvasModule<
     );
     const visiblePanelIds = snapshot.visiblePanelIds;
 
-    // Window State is a desktop arrangement of a row of Panels. The narrow
-    // presentations already show one Panel or two, and a Canvas showing a
-    // single Panel has nothing to divide, so outside that the controls are not
-    // offered and every Panel is presented at its normal width — the engine
-    // keeps the layout for when the row comes back.
-    const windowing =
-      windowControls &&
-      snapshot.breakpoint === "desktop" &&
-      visiblePanelIds.length > 1;
+    // A lone Root Panel can still grow to fill the desktop Canvas. Narrow
+    // presentations retain their normal widths and keep the layout for later.
+    const windowing = windowControls && snapshot.breakpoint === "desktop";
     const presentedWindowState = (
       panelId: PanelInstanceId,
     ): PanelWindowState =>
@@ -2434,27 +2428,34 @@ export function createCanvasModule<
             windowState === "maximized" ? "restore" : "maximize",
           ],
         ] as const
-      ).map(([slot, control]) =>
-        createElement(
-          "button",
-          {
-            "aria-label": windowControlLabel({ title: panel.title, control }),
-            "data-canvas-window-control": control,
-            key: slot,
-            onClick: () =>
-              changeWindowState(
-                panel,
-                control === "minimize"
-                  ? "minimized"
-                  : control === "maximize"
-                    ? "maximized"
-                    : "normal",
-              ),
-            type: "button",
-          },
-          windowControlGlyph(control),
-        ),
-      );
+      )
+        .filter(
+          ([slot]) =>
+            slot !== "window-leading" ||
+            visiblePanelIds.length > 1 ||
+            windowState === "minimized",
+        )
+        .map(([slot, control]) =>
+          createElement(
+            "button",
+            {
+              "aria-label": windowControlLabel({ title: panel.title, control }),
+              "data-canvas-window-control": control,
+              key: slot,
+              onClick: () =>
+                changeWindowState(
+                  panel,
+                  control === "minimize"
+                    ? "minimized"
+                    : control === "maximize"
+                      ? "maximized"
+                      : "normal",
+                ),
+              type: "button",
+            },
+            windowControlGlyph(control),
+          ),
+        );
 
     // One region, and it only ever carries a message the move actually earned:
     // comparing against the last announced state is what stops a re-render, or

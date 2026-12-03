@@ -205,7 +205,7 @@ Every Panel header offers **Minimize** and **Maximize**, and **Restore** in plac
 
 Window State is presentation that persists. It never changes the Panel Stack, the Active Panel, or the Stack Version, and **any change to which Panels are open — opening, closing, collapsing, a Branch Replacement, a Stack Restoration — returns every Panel to `normal`**. Activation keeps the layout. A width a Panel Separator drag set is kept while the Panel is minimized or maximized, and applies again when it returns to `normal`.
 
-The controls, and the layout they set, apply to the desktop presentation while it shows more than one Panel; the narrow presentations already show one Panel or two, so there every Panel is presented at its normal width and the engine keeps the layout for later. A Workspace that does not want them passes `windowControls={false}`, which hides the controls and presents every Panel normally without clearing a Window State the engine holds.
+The controls, and the layout they set, apply to the desktop presentation. A lone Root Panel offers Maximize and Restore so it can fill the Canvas; Minimize is offered when more than one Panel is visible. The narrow presentations already show one Panel or two, so there every Panel is presented at its normal width and the engine keeps the layout for later. A Workspace that does not want them passes `windowControls={false}`, which hides the controls and presents every Panel normally without clearing a Window State the engine holds.
 
 ```tsx
 <ClassesCanvas.Workspace label="Classes" windowControls={false} />

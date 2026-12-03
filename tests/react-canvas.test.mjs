@@ -3227,7 +3227,7 @@ test("a Workspace can turn the window controls off, and then presents every Pane
   result.unmount();
 });
 
-test("a Canvas showing one Panel offers no window controls", () => {
+test("a Canvas showing one Panel offers only Maximize", () => {
   const root = defineRootPanel({ kind: "classes", title: "Classes" });
   const Canvas = createCanvasModule({
     root,
@@ -3243,7 +3243,10 @@ test("a Canvas showing one Panel offers no window controls", () => {
   );
   assert.equal(
     result.container.querySelectorAll("[data-canvas-window-control]").length,
-    0,
+    1,
+  );
+  assert.ok(
+    within(result.container).getByRole("button", { name: "Maximize Classes" }),
   );
   result.unmount();
 });
@@ -3278,5 +3281,27 @@ test("window control names come from the replaceable templates", () => {
   assert.ok(
     within(result.container).getByRole("button", { name: "maximize: Class A" }),
   );
+  result.unmount();
+});
+
+test("a lone Root Panel can maximize and restore without offering Minimize", async () => {
+  const { engine, result, panelNamed } = windowedCanvas();
+  await act(async () => engine.restoreStack({ references: [] }));
+  const root = panelNamed("Classes");
+  const maximize = within(root).getByRole("button", {
+    name: "Maximize Classes",
+  });
+  assert.equal(
+    within(root).queryByRole("button", { name: "Minimize Classes" }),
+    null,
+  );
+  maximize.focus();
+  fireEvent.click(maximize);
+  assert.equal(root.getAttribute("data-canvas-window"), "maximized");
+  const restore = within(root).getByRole("button", { name: "Restore Classes" });
+  assert.equal(document.activeElement, restore);
+  fireEvent.click(restore);
+  assert.equal(root.hasAttribute("data-canvas-window"), false);
+  assert.equal(document.activeElement, maximize);
   result.unmount();
 });
